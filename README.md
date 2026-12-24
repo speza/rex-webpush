@@ -20,7 +20,7 @@ Pairing your phone requires a temporary pairing server over HTTPS so Safari can 
 First, clone the repository and run the install script. The script copies the files into `~/.config/rex` and installs the `web-push` package. It also creates local PNG icons from `Rex.app` when present, and it loads a `launchd` LaunchAgent so the listener starts at login.
 
 ```bash
-git clone https://github.com/<your-username>/rex-webpush.git
+git clone https://github.com/speza/rex-webpush.git
 cd rex-webpush
 ./scripts/install.sh
 ```
