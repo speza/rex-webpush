@@ -8,6 +8,8 @@ A Rex Lua script listens to terminal events across all of your Rex sessions in t
 
 Pairing your phone requires a temporary pairing server over HTTPS so Safari can install a Home Screen web app and register a push subscription. You can expose the pairing server privately with Tailscale Serve during setup. After your phone is paired, you can stop the pairing server and turn off Tailscale Serve. Outgoing notifications go directly from your Mac to Apple's Web Push server over standard HTTPS.
 
+Tapping a notification dismisses the banner and does not open the Rex iOS app. Apple does not let iOS Web Push service workers launch native app URL schemes, so you switch to Rex manually after seeing the alert.
+
 ## Requirements
 
 - macOS with Rex installed
