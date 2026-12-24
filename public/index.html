@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Rex Alerts</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#111113" />
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      background: #111113;
+      color: #f4f4f5;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+    main {
+      width: 100%;
+      max-width: 380px;
+      background: #1b1b1f;
+      border: 1px solid #2c2c34;
+      border-radius: 18px;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+    .hdr { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .hdr img { width: 40px; height: 40px; border-radius: 10px; }
+    h1 { font-size: 20px; margin: 0; }
+    p { color: #a1a1aa; font-size: 14px; line-height: 1.5; margin: 0 0 16px; }
+    button {
+      width: 100%;
+      padding: 13px 16px;
+      border-radius: 12px;
+      border: 0;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 10px;
+    }
+    #enable { background: #3b82f6; color: #fff; }
+    #test { background: #27272f; color: #f4f4f5; display: none; }
+    #status {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 10px;
+      background: #141418;
+      font-size: 13px;
+      color: #d4d4d8;
+      word-break: break-word;
+    }
+    .ok { color: #4ade80 !important; }
+    .err { color: #f87171 !important; }
+    ol { color: #d4d4d8; font-size: 14px; line-height: 1.6; padding-left: 20px; margin: 0 0 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="hdr">
+      <img src="/icon-192.png" onerror="this.src='/icon.svg'" alt="Rex" />
+      <h1>Rex Alerts</h1>
+    </div>
+    <p>Direct, end-to-end encrypted Web Push notifications from your Mac.</p>
+    <div id="safari-hint" style="display:none">
+      <ol>
+        <li>Tap Safari's Share button below.</li>
+        <li>Choose Add to Home Screen.</li>
+        <li>Close Safari and open Rex Alerts from your Home Screen.</li>
+      </ol>
+    </div>
+    <button id="enable">Enable Notifications</button>
+    <button id="test">Send Test Push</button>
+    <div id="status">Checking browser support...</div>
+  </main>
+  <script>
+    const statusEl = document.getElementById("status");
+    const enableBtn = document.getElementById("enable");
+    const testBtn = document.getElementById("test");
+    const safariHint = document.getElementById("safari-hint");
+
+    function setStatus(msg, cls) {
+      statusEl.textContent = msg;
+      statusEl.className = cls || "";
+    }
+
+    function urlBase64ToUint8Array(base64String) {
+      const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+      const raw = atob(base64);
+      const out = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out;
+    }
+
+    const isStandalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      window.navigator.standalone === true;
+
+    async function init() {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        if (!isStandalone) {
+          safariHint.style.display = "block";
+          enableBtn.style.display = "none";
+          setStatus("Open this app from your Home Screen to enable iOS Web Push.");
+        } else {
+          setStatus("Web Push is not supported in this browser (requires iOS 16.4 or newer).", "err");
+          enableBtn.disabled = true;
+        }
+        return;
+      }
+
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing) {
+        await saveSubscription(existing);
+        enableBtn.textContent = "Re-sync Subscription";
+        testBtn.style.display = "block";
+        setStatus("Subscribed and ready. You can close this app now.", "ok");
+      } else {
+        setStatus("Ready. Tap Enable Notifications above.");
+      }
+    }
+
+    async function saveSubscription(sub) {
+      const res = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sub),
+      });
+      if (!res.ok) throw new Error("Failed to save subscription (" + res.status + ")");
+    }
+
+    enableBtn.addEventListener("click", async () => {
+      try {
+        setStatus("Requesting notification permission...");
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") {
+          setStatus("Permission was " + perm + ". Enable it in iOS Settings under Notifications for Rex Alerts.", "err");
+          return;
+        }
+        const reg = await navigator.serviceWorker.ready;
+        const { publicKey } = await (await fetch("/api/vapid-public-key")).json();
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(publicKey),
+          });
+        }
+        await saveSubscription(sub);
+        enableBtn.textContent = "Re-sync Subscription";
+        testBtn.style.display = "block";
+        setStatus("Paired. Subscription saved on your Mac.", "ok");
+      } catch (err) {
+        setStatus("Error: " + (err && err.message ? err.message : String(err)), "err");
+      }
+    });
+
+    testBtn.addEventListener("click", async () => {
+      try {
+        setStatus("Sending test push...");
+        const res = await fetch("/api/test", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Test failed");
+        setStatus("Test push sent to " + data.sent + " device. Lock your phone or switch apps to see the banner.", "ok");
+      } catch (err) {
+        setStatus("Error: " + (err && err.message ? err.message : String(err)), "err");
+      }
+    });
+
+    init().catch((err) => setStatus("Init error: " + err.message, "err"));
+  </script>
+</body>
+</html>

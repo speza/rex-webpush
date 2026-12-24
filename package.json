@@ -1,0 +1,15 @@
+{
+  "name": "rex-webpush",
+  "version": "0.1.0",
+  "description": "End-to-end encrypted mobile Web Push notifications for the Rex terminal on macOS and iOS.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pair": "node src/server.mjs",
+    "send": "node src/send.mjs",
+    "test-push": "node src/send.mjs \"Rex: test\" \"Direct Web Push is working\" high"
+  },
+  "dependencies": {
+    "web-push": "^3.6.7"
+  }
+}

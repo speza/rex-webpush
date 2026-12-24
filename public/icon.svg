@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <rect width="192" height="192" rx="42" fill="#18181b"/>
+  <rect x="14" y="14" width="164" height="164" rx="30" fill="none" stroke="#3f3f46" stroke-width="4"/>
+  <text x="96" y="122" text-anchor="middle" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="92" font-weight="700">R</text>
+</svg>

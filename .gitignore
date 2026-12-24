@@ -1,0 +1,5 @@
+node_modules/
+vapid.json
+subscriptions.json
+public/icon-*.png
+.DS_Store
