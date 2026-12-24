@@ -2,14 +2,59 @@
 -- Runs via: rex do ~/.config/rex/mobile-notify.lua --all
 
 local HOME = os.getenv("HOME") or ""
-local SEND_SCRIPT = os.getenv("REX_WEBPUSH_SEND") or (HOME .. "/.config/rex/webpush/src/send.mjs")
-local IDLE_THRESHOLD_SEC = tonumber(os.getenv("REX_IDLE_SECONDS")) or 60
-local COOLDOWN_SEC = tonumber(os.getenv("REX_NOTIFY_COOLDOWN")) or 3
-local ALWAYS_NOTIFY = os.getenv("REX_ALWAYS_NOTIFY") == "1"
+local STATE_DIR = os.getenv("REX_WEBPUSH_STATE_DIR") or (HOME .. "/.config/rex/webpush")
+local CONFIG_ENV_PATH = STATE_DIR .. "/config.env"
+local MAX_COOLDOWN_ENTRIES = 256
 
 local function trim(s)
-  return (s or ""):match("^%s*(.-)%s*$")
+  if type(s) ~= "string" then
+    return ""
+  end
+  return s:match("^%s*(.-)%s*$")
 end
+
+local function load_config_env()
+  local cfg = {}
+  local f = io.open(CONFIG_ENV_PATH, "r")
+  if not f then
+    return cfg
+  end
+  for line in f:lines() do
+    local t = trim(line)
+    if t ~= "" and t:sub(1, 1) ~= "#" then
+      local k, v = t:match("^([^=]+)=(.*)$")
+      if k then
+        k = trim(k)
+        v = trim(v)
+        if (#v >= 2) and ((v:sub(1, 1) == '"' and v:sub(-1) == '"') or (v:sub(1, 1) == "'" and v:sub(-1) == "'")) then
+          v = v:sub(2, -2)
+        end
+        cfg[k] = v
+      end
+    end
+  end
+  f:close()
+  return cfg
+end
+
+local FILE_CFG = load_config_env()
+
+local function get_setting(key, default_val)
+  local env_val = trim(os.getenv(key))
+  if env_val ~= "" then
+    return env_val
+  end
+  local file_val = trim(FILE_CFG[key])
+  if file_val ~= "" then
+    return file_val
+  end
+  return default_val
+end
+
+local SEND_SCRIPT = get_setting("REX_WEBPUSH_SEND", STATE_DIR .. "/src/send.mjs")
+local IDLE_THRESHOLD_SEC = tonumber(get_setting("REX_IDLE_SECONDS", "60")) or 60
+local COOLDOWN_SEC = tonumber(get_setting("REX_NOTIFY_COOLDOWN", "3")) or 3
+local ALWAYS_NOTIFY = get_setting("REX_ALWAYS_NOTIFY", "0") == "1"
 
 local function file_exists(path)
   local f = io.open(path, "r")
@@ -21,9 +66,9 @@ local function file_exists(path)
 end
 
 local function find_node()
-  local env_node = trim(os.getenv("REX_NODE_BIN"))
-  if env_node ~= "" then
-    return env_node
+  local configured = get_setting("REX_NODE_BIN", "")
+  if configured ~= "" then
+    return configured
   end
   local candidates = {
     HOME .. "/.local/bin/node",
@@ -40,10 +85,45 @@ end
 
 local NODE_BIN = find_node()
 
+local function utf8_truncate(s, max_bytes)
+  if #s <= max_bytes then
+    return s
+  end
+  local cut = max_bytes
+  -- Back up past trailing UTF-8 continuation bytes (10xxxxxx)
+  while cut > 0 do
+    local b = s:byte(cut)
+    if b < 0x80 or b >= 0xC0 then
+      break
+    end
+    cut = cut - 1
+  end
+  if cut == 0 then
+    return ""
+  end
+  -- Check whether the leading byte at `cut` starts a sequence that exceeds `max_bytes`
+  local lead = s:byte(cut)
+  local seq_len = 1
+  if lead >= 0xF0 then
+    seq_len = 4
+  elseif lead >= 0xE0 then
+    seq_len = 3
+  elseif lead >= 0xC0 then
+    seq_len = 2
+  end
+  if (cut + seq_len - 1) > max_bytes then
+    cut = cut - 1
+  end
+  return s:sub(1, cut)
+end
+
 local function clean_text(s, max_len)
-  local out = trim((s or ""):gsub("[%c]+", " "))
-  if max_len and #out > max_len then
-    return out:sub(1, max_len - 3) .. "..."
+  if type(s) ~= "string" then
+    return ""
+  end
+  local out = trim(s:gsub("[%c]+", " "))
+  if max_len and max_len > 3 and #out > max_len then
+    return utf8_truncate(out, max_len - 3) .. "..."
   end
   return out
 end
@@ -89,7 +169,7 @@ local function should_notify()
 end
 
 local function is_default_window_label(label)
-  return not label or label == "" or label:match("^Window %x+$") ~= nil
+  return type(label) ~= "string" or label == "" or label:match("^Window %x+$") ~= nil
 end
 
 local function location_label(ctx)
@@ -139,16 +219,35 @@ end
 
 local last_sent_at = {}
 
+local function prune_cooldowns(now)
+  local count = 0
+  for k, ts in pairs(last_sent_at) do
+    if (now - ts) >= COOLDOWN_SEC then
+      last_sent_at[k] = nil
+    else
+      count = count + 1
+    end
+  end
+  if count >= MAX_COOLDOWN_ENTRIES then
+    last_sent_at = {}
+  end
+end
+
 local function push(ctx, body, urgency, tag)
+  local block_id = (ctx and ctx.block_id) or "global"
+  local key = block_id .. ":" .. body
+  local now = os.time()
+
+  -- Skip subprocess away-checks if the identical notification was just sent
+  if last_sent_at[key] and (now - last_sent_at[key]) < COOLDOWN_SEC then
+    return
+  end
+
   if not should_notify() then
     return
   end
 
-  local key = (ctx and ctx.block_id or "global") .. ":" .. body
-  local now = os.time()
-  if last_sent_at[key] and (now - last_sent_at[key]) < COOLDOWN_SEC then
-    return
-  end
+  prune_cooldowns(now)
   last_sent_at[key] = now
 
   local title = location_label(ctx)
@@ -208,27 +307,30 @@ rex.on("terminal.program_status_changed", function(ctx, ev)
   if type(record) ~= "table" then
     return
   end
-  local state = record.state
-  local key = (ctx.block_id or "") .. ":" .. tostring(ev.id or "default")
+  local block_id = (ctx and ctx.block_id) or ""
+  local key = block_id .. ":" .. tostring(ev and ev.id or "default")
+  local sig = tostring(record.state or "") .. ":" .. tostring(record.kind or "") .. ":" .. tostring(record.msg or record.message or "")
   local prev = last_status[key]
-  last_status[key] = state
+  last_status[key] = sig
 
-  if state == prev then
+  if sig == prev then
     return
   end
 
   local body, urgency = status_body(record)
   if body then
-    push(ctx, body, urgency, ctx and ctx.block_id or "")
+    push(ctx, body, urgency, block_id)
   end
 end)
 
 rex.on("terminal.program_status_removed", function(ctx, ev)
-  local key = (ctx.block_id or "") .. ":" .. tostring(ev and ev.id or "default")
+  local block_id = (ctx and ctx.block_id) or ""
+  local key = block_id .. ":" .. tostring(ev and ev.id or "default")
   last_status[key] = nil
 end)
 
 rex.on("terminal.desktop_notification", function(ctx, ev)
+  local block_id = (ctx and ctx.block_id) or ""
   local title = clean_text(ev and ev.title, 60)
   local body = clean_text(ev and ev.body, 140)
   local text
@@ -241,16 +343,23 @@ rex.on("terminal.desktop_notification", function(ctx, ev)
   else
     text = "Notification"
   end
-  push(ctx, text, "normal", ctx and ctx.block_id or "")
+  push(ctx, text, "normal", block_id)
 end)
 
 rex.on("block_closed", function(ctx, ev)
-  local prefix = (ctx and ctx.block_id or "") .. ":"
-  if prefix ~= ":" then
-    for k in pairs(last_status) do
-      if k:sub(1, #prefix) == prefix then
-        last_status[k] = nil
-      end
+  local block_id = (ctx and ctx.block_id) or ""
+  if block_id == "" then
+    return
+  end
+  local prefix = block_id .. ":"
+  for k in pairs(last_status) do
+    if k:sub(1, #prefix) == prefix then
+      last_status[k] = nil
+    end
+  end
+  for k in pairs(last_sent_at) do
+    if k:sub(1, #prefix) == prefix then
+      last_sent_at[k] = nil
     end
   end
 end)

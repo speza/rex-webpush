@@ -35,6 +35,20 @@
     .hdr img { width: 40px; height: 40px; border-radius: 10px; }
     h1 { font-size: 20px; margin: 0; }
     p { color: #a1a1aa; font-size: 14px; line-height: 1.5; margin: 0 0 16px; }
+    label { display: block; font-size: 13px; color: #d4d4d8; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid #3f3f46;
+      background: #141418;
+      color: #f4f4f5;
+      font-size: 16px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      box-sizing: border-box;
+    }
     button {
       width: 100%;
       padding: 13px 16px;
@@ -75,6 +89,10 @@
         <li>Close Safari and open Rex Alerts from your Home Screen.</li>
       </ol>
     </div>
+    <div id="pin-wrap">
+      <label for="pin">Pairing PIN (printed in your Mac terminal)</label>
+      <input id="pin" type="text" autocomplete="off" autocapitalize="characters" placeholder="A1B2C3" maxlength="16" />
+    </div>
     <button id="enable">Enable Notifications</button>
     <button id="test">Send Test Push</button>
     <div id="status">Checking browser support...</div>
@@ -83,6 +101,8 @@
     const statusEl = document.getElementById("status");
     const enableBtn = document.getElementById("enable");
     const testBtn = document.getElementById("test");
+    const pinInput = document.getElementById("pin");
+    const pinWrap = document.getElementById("pin-wrap");
     const safariHint = document.getElementById("safari-hint");
 
     function setStatus(msg, cls) {
@@ -99,6 +119,18 @@
       return out;
     }
 
+    function bytesEqual(a, b) {
+      if (!a || !b || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+      }
+      return true;
+    }
+
+    function getPin() {
+      return pinInput.value.trim().toUpperCase();
+    }
+
     const isStandalone =
       window.matchMedia("(display-mode: standalone)").matches ||
       window.navigator.standalone === true;
@@ -107,6 +139,7 @@
       if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
         if (!isStandalone) {
           safariHint.style.display = "block";
+          pinWrap.style.display = "none";
           enableBtn.style.display = "none";
           setStatus("Open this app from your Home Screen to enable iOS Web Push.");
         } else {
@@ -120,26 +153,34 @@
       await navigator.serviceWorker.ready;
       const existing = await reg.pushManager.getSubscription();
       if (existing) {
-        await saveSubscription(existing);
         enableBtn.textContent = "Re-sync Subscription";
-        testBtn.style.display = "block";
-        setStatus("Subscribed and ready. You can close this app now.", "ok");
+        setStatus("Existing subscription found. Enter the pairing PIN to re-sync or test.");
       } else {
-        setStatus("Ready. Tap Enable Notifications above.");
+        setStatus("Enter the pairing PIN from your Mac terminal and tap Enable Notifications.");
       }
     }
 
     async function saveSubscription(sub) {
+      const pin = getPin();
+      if (!pin) throw new Error("Enter the pairing PIN printed in your Mac terminal.");
       const res = await fetch("/api/subscribe", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Pair-Pin": pin,
+        },
         body: JSON.stringify(sub),
       });
-      if (!res.ok) throw new Error("Failed to save subscription (" + res.status + ")");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to save subscription (" + res.status + ")");
     }
 
     enableBtn.addEventListener("click", async () => {
       try {
+        if (!getPin()) {
+          setStatus("Enter the pairing PIN printed in your Mac terminal.", "err");
+          return;
+        }
         setStatus("Requesting notification permission...");
         const perm = await Notification.requestPermission();
         if (perm !== "granted") {
@@ -148,11 +189,22 @@
         }
         const reg = await navigator.serviceWorker.ready;
         const { publicKey } = await (await fetch("/api/vapid-public-key")).json();
+        const serverKeyBytes = urlBase64ToUint8Array(publicKey);
+
         let sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          const existingKey = sub.options && sub.options.applicationServerKey
+            ? new Uint8Array(sub.options.applicationServerKey)
+            : null;
+          if (!bytesEqual(existingKey, serverKeyBytes)) {
+            await sub.unsubscribe();
+            sub = null;
+          }
+        }
         if (!sub) {
           sub = await reg.pushManager.subscribe({
             userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(publicKey),
+            applicationServerKey: serverKeyBytes,
           });
         }
         await saveSubscription(sub);
@@ -166,10 +218,24 @@
 
     testBtn.addEventListener("click", async () => {
       try {
+        const pin = getPin();
+        if (!pin) {
+          setStatus("Enter the pairing PIN printed in your Mac terminal.", "err");
+          return;
+        }
         setStatus("Sending test push...");
-        const res = await fetch("/api/test", { method: "POST" });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Test failed");
+        const res = await fetch("/api/test", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Pair-Pin": pin,
+          },
+          body: "{}",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.sent) {
+          throw new Error(data.error || "No paired devices received the test push.");
+        }
         setStatus("Test push sent to " + data.sent + " device. Lock your phone or switch apps to see the banner.", "ok");
       } catch (err) {
         setStatus("Error: " + (err && err.message ? err.message : String(err)), "err");
