@@ -40,8 +40,9 @@ export function loadConfigEnv() {
     const key = trimmed.slice(0, eq).trim();
     let value = trimmed.slice(eq + 1).trim();
     if (
-      (value.startsWith("\"") && value.endsWith("\"")) ||
-      (value.startsWith("'") && value.endsWith("'"))
+      value.length >= 2 &&
+      ((value.startsWith("\"") && value.endsWith("\"")) ||
+        (value.startsWith("'") && value.endsWith("'")))
     ) {
       value = value.slice(1, -1);
     }
@@ -233,12 +234,13 @@ export function addSubscription(sub) {
 }
 
 function pruneExpiredEndpoints(expiredEndpoints) {
-  if (expiredEndpoints.size === 0) return;
+  if (expiredEndpoints.size === 0) return null;
   const latest = loadSubscriptions();
   const kept = latest.filter((s) => !expiredEndpoints.has(s.endpoint));
   if (kept.length !== latest.length) {
     saveSubscriptions(kept);
   }
+  return kept.length;
 }
 
 export async function sendPush({ title, body, urgency = "normal", tag }) {
@@ -271,8 +273,8 @@ export async function sendPush({ title, body, urgency = "normal", tag }) {
     }
   }
 
-  pruneExpiredEndpoints(expired);
-  const remaining = subs.length - expired.size;
+  const prunedRemaining = pruneExpiredEndpoints(expired);
+  const remaining = prunedRemaining === null ? subs.length : prunedRemaining;
 
   if (sent === 0 && errors.length > 0) {
     throw errors[0];

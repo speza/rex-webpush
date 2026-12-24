@@ -98,12 +98,24 @@ test("lib: validation, permissions, config.env precedence, and corrupt file pres
       const vapid = loadOrCreateVapid();
       const count = addSubscription({ endpoint: "https://web.push.apple.com/dev1", keys: ${JSON.stringify(keys)} });
       const countDup = addSubscription({ endpoint: "https://web.push.apple.com/dev1", keys: ${JSON.stringify(keys)} });
-      console.log(JSON.stringify({ errs, count, countDup, hasPub: Boolean(vapid.publicKey), max: MAX_SUBSCRIPTIONS }));
+      let capErr = "";
+      for (let i = 2; i <= MAX_SUBSCRIPTIONS + 1; i++) {
+        try {
+          addSubscription({ endpoint: "https://web.push.apple.com/dev" + i, keys: ${JSON.stringify(keys)} });
+        } catch (e) {
+          capErr = e.message;
+        }
+      }
+      console.log(JSON.stringify({ errs, count, countDup, capErr, hasPub: Boolean(vapid.publicKey) }));
     `)
   );
-  assert.equal(validation.errs.includes("UNEXPECTED_OK"), false);
+  assert.match(validation.errs[0], /must use https/i);
+  assert.match(validation.errs[1], /host is not allowed/i);
+  assert.match(validation.errs[2], /host is not allowed/i);
+  assert.match(validation.errs[3], /keys\.p256dh and keys\.auth/i);
   assert.equal(validation.count, 1);
   assert.equal(validation.countDup, 1);
+  assert.match(validation.capErr, /Maximum of 10 paired devices/i);
   assert.equal(modeOctal(stateDir), "700");
   assert.equal(modeOctal(path.join(stateDir, "vapid.json")), "600");
   assert.equal(modeOctal(path.join(stateDir, "subscriptions.json")), "600");
@@ -318,6 +330,16 @@ test("server: PIN auth, CSRF, 400/413/405, symlink blocking, and PUBLIC_DIR prec
     });
     assert.equal(tooBig.status, 413);
 
+    // /api/test with 0 paired devices -> 400
+    const emptyTest = await httpReq({
+      port,
+      method: "POST",
+      reqPath: "/api/test",
+      headers: { "Content-Type": "application/json", "X-Pair-Pin": "ABC123" },
+      body: "{}",
+    });
+    assert.equal(emptyTest.status, 400);
+
     // Valid subscription with PIN -> 200
     const goodSub = await httpReq({
       port,
@@ -331,6 +353,26 @@ test("server: PIN auth, CSRF, 400/413/405, symlink blocking, and PUBLIC_DIR prec
     });
     assert.equal(goodSub.status, 200);
     assert.deepEqual(JSON.parse(goodSub.body), { ok: true, count: 1 });
+
+    // PIN lockout after 10 invalid attempts -> 429
+    for (let i = 0; i < 10; i++) {
+      const r = await httpReq({
+        port,
+        method: "POST",
+        reqPath: "/api/subscribe",
+        headers: { "Content-Type": "application/json", "X-Pair-Pin": "WRONG1" },
+        body: "{}",
+      });
+      assert.equal(r.status, 401);
+    }
+    const locked = await httpReq({
+      port,
+      method: "POST",
+      reqPath: "/api/subscribe",
+      headers: { "Content-Type": "application/json", "X-Pair-Pin": "ABC123" },
+      body: "{}",
+    });
+    assert.equal(locked.status, 429);
   } finally {
     srv.kill("SIGKILL");
     await new Promise((r) => srv.once("exit", r));
@@ -380,6 +422,12 @@ test("install.sh: XML escaping, 0700/0600 permissions, and preserves existing ke
     // Generated plist is valid XML even with `&` in HOME
     const plistPath = path.join(fakeHome, "Library/LaunchAgents/com.local.rex-mobile-notify.plist");
     execFileSync("plutil", ["-lint", plistPath], { stdio: "pipe" });
+
+    // Real npm ci --dry-run succeeds inside INSTALL_DIR with the copied package.json and package-lock.json
+    execFileSync("npm", ["ci", "--omit=dev", "--no-audit", "--no-fund", "--dry-run"], {
+      cwd: webpushDir,
+      stdio: "pipe",
+    });
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }

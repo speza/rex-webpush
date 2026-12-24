@@ -9,8 +9,10 @@ const PORT = Number(process.env.PORT || 8798);
 const PUBLIC_DIR = path.join(CODE_DIR, "public");
 const STATE_PUBLIC_DIR = path.join(STATE_DIR, "public");
 const MAX_BODY_BYTES = 65536;
-const PAIR_PIN = (process.env.REX_PAIR_PIN || crypto.randomBytes(3).toString("hex")).toUpperCase();
+const MAX_FAILED_PIN_ATTEMPTS = 10;
+const PAIR_PIN = (process.env.REX_PAIR_PIN || crypto.randomBytes(3).toString("hex")).trim().toUpperCase();
 const vapid = loadOrCreateVapid();
+let failedPinAttempts = 0;
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -31,23 +33,25 @@ function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    let tooLarge = false;
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
     req.on("data", (chunk) => {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        tooLarge = true;
+        chunks.length = 0;
+        req.pause();
+        done(reject, new HttpError(413, "Payload too large"));
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => {
-      if (tooLarge) {
-        reject(new HttpError(413, "Payload too large"));
-        return;
-      }
-      resolve(Buffer.concat(chunks).toString("utf8"));
-    });
-    req.on("error", reject);
+    req.on("end", () => done(resolve, Buffer.concat(chunks).toString("utf8")));
+    req.on("error", (err) => done(reject, err));
+    req.on("close", () => done(reject, new HttpError(400, "Connection closed")));
   });
 }
 
@@ -67,10 +71,15 @@ function requireAuthAndSameOrigin(req) {
   if (!contentType.startsWith("application/json")) {
     throw new HttpError(415, "Content-Type must be application/json");
   }
+  if (failedPinAttempts >= MAX_FAILED_PIN_ATTEMPTS) {
+    throw new HttpError(429, "Too many invalid PIN attempts. Restart the pairing server.");
+  }
   const pin = String(req.headers["x-pair-pin"] || "").trim().toUpperCase();
   if (!timingSafeEqualStr(pin, PAIR_PIN)) {
+    failedPinAttempts += 1;
     throw new HttpError(401, "Invalid pairing PIN");
   }
+  failedPinAttempts = 0;
 }
 
 function resolvePublicFile(safePath) {
@@ -103,10 +112,15 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
-export function createPairingServer() {
+function createPairingServer() {
   return http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url || "/", "http://127.0.0.1");
+      let url;
+      try {
+        url = new URL(req.url || "/", "http://127.0.0.1");
+      } catch {
+        throw new HttpError(400, "Malformed request URL");
+      }
 
       if (req.method === "GET" && url.pathname === "/api/vapid-public-key") {
         sendJson(res, 200, { publicKey: vapid.publicKey });
@@ -180,9 +194,11 @@ export function createPairingServer() {
       res.end(req.method === "HEAD" ? undefined : body);
     } catch (err) {
       if (err instanceof HttpError) {
-        sendJson(res, err.status, { error: err.message });
+        const extra = err.status === 413 ? { Connection: "close" } : {};
+        sendJson(res, err.status, { error: err.message }, extra);
         return;
       }
+      console.error("Pairing server error:", err?.body || err?.message || err);
       sendJson(res, 500, { error: "Internal server error" });
     }
   });

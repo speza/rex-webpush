@@ -154,6 +154,7 @@
       const existing = await reg.pushManager.getSubscription();
       if (existing) {
         enableBtn.textContent = "Re-sync Subscription";
+        testBtn.style.display = "block";
         setStatus("Existing subscription found. Enter the pairing PIN to re-sync or test.");
       } else {
         setStatus("Enter the pairing PIN from your Mac terminal and tap Enable Notifications.");

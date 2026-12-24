@@ -86,6 +86,9 @@ end
 local NODE_BIN = find_node()
 
 local function utf8_truncate(s, max_bytes)
+  if max_bytes <= 0 then
+    return ""
+  end
   if #s <= max_bytes then
     return s
   end
@@ -101,7 +104,7 @@ local function utf8_truncate(s, max_bytes)
   if cut == 0 then
     return ""
   end
-  -- Check whether the leading byte at `cut` starts a sequence that exceeds `max_bytes`
+  -- Check whether the leading byte at `cut` starts a sequence that fits in `max_bytes`
   local lead = s:byte(cut)
   local seq_len = 1
   if lead >= 0xF0 then
@@ -113,6 +116,8 @@ local function utf8_truncate(s, max_bytes)
   end
   if (cut + seq_len - 1) > max_bytes then
     cut = cut - 1
+  else
+    cut = cut + seq_len - 1
   end
   return s:sub(1, cut)
 end

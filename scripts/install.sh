@@ -65,9 +65,9 @@ fi
 cp "${REPO_DIR}/lua/mobile-notify.lua" "${CONFIG_DIR}/mobile-notify.lua"
 
 if [[ -f "${INSTALL_DIR}/package-lock.json" ]]; then
-  npm ci --prefix "${INSTALL_DIR}" --omit=dev --no-audit --no-fund
+  (cd "${INSTALL_DIR}" && npm ci --omit=dev --no-audit --no-fund)
 else
-  npm install --prefix "${INSTALL_DIR}" --omit=dev --no-audit --no-fund
+  (cd "${INSTALL_DIR}" && npm install --omit=dev --no-audit --no-fund)
 fi
 
 for rex_icns in \
