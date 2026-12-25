@@ -126,7 +126,15 @@ export function resolveVapidSubject(vapid) {
   if (vapid && typeof vapid.subject === "string" && vapid.subject.trim() !== "") {
     return vapid.subject.trim();
   }
-  return detectVapidSubject();
+  const detected = detectVapidSubject();
+  if (vapid && detected !== FALLBACK_SUBJECT) {
+    try {
+      writeJsonAtomic(VAPID_PATH, { ...vapid, subject: detected });
+    } catch {
+      // Non-fatal; still use detected subject for this push
+    }
+  }
+  return detected;
 }
 
 export function loadOrCreateVapid() {

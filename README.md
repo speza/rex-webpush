@@ -55,6 +55,7 @@ Put optional overrides in `~/.config/rex/webpush/config.env` using `KEY=VALUE` l
 
 - `REX_IDLE_SECONDS`: Idle threshold in seconds before notifying while Rex is focused. The default is `60`.
 - `REX_NOTIFY_COOLDOWN`: Minimum seconds between identical notifications from the same pane. The default is `3`.
+- `REX_ERROR_COOLDOWN`: Minimum seconds before repeating the same error from the same pane, ignoring changing numbers such as countdown timers. The default is `1800` (30 minutes), and the cooldown resets once the pane finishes a task.
 - `REX_ALWAYS_NOTIFY`: Set to `1` to send mobile notifications even when you are actively using Rex.
 - `REX_WEBPUSH_SUBJECT`: Contact address (`mailto:` or `https://`) sent in Web Push identity headers (VAPID). The default is your Tailscale hostname URL when available.
 

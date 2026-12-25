@@ -128,6 +128,24 @@ test("lib: validation, permissions, config.env precedence, and corrupt file pres
   `).trim();
   assert.equal(resolved, "mailto:override@example.com");
 
+  // Missing subject in legacy vapid.json does not cache the fallback .invalid subject
+  fs.unlinkSync(path.join(stateDir, "config.env"));
+  const legacyVapid = JSON.parse(fs.readFileSync(path.join(stateDir, "vapid.json"), "utf8"));
+  delete legacyVapid.subject;
+  fs.writeFileSync(path.join(stateDir, "vapid.json"), JSON.stringify(legacyVapid), { mode: 0o600 });
+  runLib(
+    `
+      import { loadOrCreateVapid, resolveVapidSubject } from "./src/lib.mjs";
+      resolveVapidSubject(loadOrCreateVapid());
+    `,
+    { PATH: "/nonexistent" }
+  );
+  const afterFallback = JSON.parse(fs.readFileSync(path.join(stateDir, "vapid.json"), "utf8"));
+  assert.notEqual(afterFallback.subject, "mailto:rex-webpush@localhost.invalid");
+  if (afterFallback.subject !== undefined) {
+    assert.match(afterFallback.subject, /^https:\/\//);
+  }
+
   // Corrupt subscriptions.json throws instead of silently wiping paired devices
   fs.writeFileSync(path.join(stateDir, "subscriptions.json"), "{broken json");
   const corruptOut = runLib(`

@@ -54,6 +54,7 @@ end
 local SEND_SCRIPT = get_setting("REX_WEBPUSH_SEND", STATE_DIR .. "/src/send.mjs")
 local IDLE_THRESHOLD_SEC = tonumber(get_setting("REX_IDLE_SECONDS", "60")) or 60
 local COOLDOWN_SEC = tonumber(get_setting("REX_NOTIFY_COOLDOWN", "3")) or 3
+local ERROR_COOLDOWN_SEC = tonumber(get_setting("REX_ERROR_COOLDOWN", "1800")) or 1800
 local ALWAYS_NOTIFY = get_setting("REX_ALWAYS_NOTIFY", "0") == "1"
 
 local function file_exists(path)
@@ -223,22 +224,37 @@ local function location_label(ctx)
 end
 
 local last_sent_at = {}
+local last_error_at = {}
 
-local function prune_cooldowns(now)
+local function normalize_error_key(block_id, body)
+  -- Collapse numbers so ticking countdowns (e.g. "Resets in 4h51m37s") dedup together
+  return block_id .. ":" .. body:gsub("%d+", "#")
+end
+
+local function prune_table(tbl, ttl, now)
   local count = 0
-  for k, ts in pairs(last_sent_at) do
-    if (now - ts) >= COOLDOWN_SEC then
-      last_sent_at[k] = nil
+  for k, ts in pairs(tbl) do
+    if (now - ts) >= ttl then
+      tbl[k] = nil
     else
       count = count + 1
     end
   end
   if count >= MAX_COOLDOWN_ENTRIES then
-    last_sent_at = {}
+    return {}
+  end
+  return tbl
+end
+
+local function clear_prefix(tbl, prefix)
+  for k in pairs(tbl) do
+    if k:sub(1, #prefix) == prefix then
+      tbl[k] = nil
+    end
   end
 end
 
-local function push(ctx, body, urgency, tag)
+local function push(ctx, body, urgency, tag, is_error)
   local block_id = (ctx and ctx.block_id) or "global"
   local key = block_id .. ":" .. body
   local now = os.time()
@@ -248,12 +264,24 @@ local function push(ctx, body, urgency, tag)
     return
   end
 
+  local err_key = nil
+  if is_error and ERROR_COOLDOWN_SEC > 0 then
+    err_key = normalize_error_key(block_id, body)
+    if last_error_at[err_key] and (now - last_error_at[err_key]) < ERROR_COOLDOWN_SEC then
+      return
+    end
+  end
+
   if not should_notify() then
     return
   end
 
-  prune_cooldowns(now)
+  last_sent_at = prune_table(last_sent_at, COOLDOWN_SEC, now)
   last_sent_at[key] = now
+  if err_key then
+    last_error_at = prune_table(last_error_at, ERROR_COOLDOWN_SEC, now)
+    last_error_at[err_key] = now
+  end
 
   local title = location_label(ctx)
   local res, err = rex.exec({
@@ -322,9 +350,13 @@ rex.on("terminal.program_status_changed", function(ctx, ev)
     return
   end
 
+  if record.state == "done" and block_id ~= "" then
+    clear_prefix(last_error_at, block_id .. ":")
+  end
+
   local body, urgency = status_body(record)
   if body then
-    push(ctx, body, urgency, block_id)
+    push(ctx, body, urgency, block_id, record.state == "error")
   end
 end)
 
@@ -357,14 +389,7 @@ rex.on("block_closed", function(ctx, ev)
     return
   end
   local prefix = block_id .. ":"
-  for k in pairs(last_status) do
-    if k:sub(1, #prefix) == prefix then
-      last_status[k] = nil
-    end
-  end
-  for k in pairs(last_sent_at) do
-    if k:sub(1, #prefix) == prefix then
-      last_sent_at[k] = nil
-    end
-  end
+  clear_prefix(last_status, prefix)
+  clear_prefix(last_sent_at, prefix)
+  clear_prefix(last_error_at, prefix)
 end)
